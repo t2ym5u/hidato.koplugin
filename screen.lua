@@ -24,6 +24,7 @@ local HidatoBoard       = lrequire("board")
 local HidatoBoardWidget = lrequire("board_widget")
 
 local GRID_SIZES = { 5, 6 }
+local GRID_LABELS = { square = _("Square"), hex = _("Hexagons") }
 
 -- ---------------------------------------------------------------------------
 -- HidatoScreen
@@ -36,7 +37,7 @@ Fill every empty cell of the grid with a number so that the sequence 1 to N is c
 
 Rules:
 • Numbers 1 to N fill the grid (some are given as clues).
-• Each pair of consecutive numbers (k and k+1) must occupy cells that are orthogonally or diagonally adjacent.
+• Each pair of consecutive numbers (k and k+1) must occupy cells that are orthogonally or diagonally adjacent (on hexagons: cells that share a side).
 
 Starting from 1, you should be able to trace a connected path through every number in order up to N.
 Given numbers are fixed; deduce where all others go.
@@ -51,7 +52,7 @@ Remplissez chaque case vide de la grille avec un numéro de sorte que la séquen
 
 Règles :
 • Les numéros 1 à N remplissent la grille (certains sont donnés comme indices).
-• Chaque paire de numéros consécutifs (k et k+1) doit occuper des cases orthogonalement ou diagonalement adjacentes.
+• Chaque paire de numéros consécutifs (k et k+1) doit occuper des cases orthogonalement ou diagonalement adjacentes (sur les hexagones : des cases qui partagent un côté).
 
 En partant de 1, vous devez pouvoir tracer un chemin connecté à travers tous les numéros dans l'ordre jusqu'à N.
 Les numéros donnés sont fixes ; déduisez où vont tous les autres.
@@ -68,7 +69,7 @@ local HidatoScreen = ScreenBase:extend{}
 function HidatoScreen:init()
     local state = self.plugin:loadState()
     local n     = self.plugin:getSetting("grid_n", 5)
-    self.board  = HidatoBoard:new{ n = n, empty = true }
+    self.board  = HidatoBoard:new{ n = n, grid = self.plugin:getSetting("grid", "square"), empty = true }
     if not self.board:load(state) then
         local diff = self.plugin:getSetting("difficulty", "easy")
         GenProgress.run(function(on_progress) self.board:generate(diff, on_progress) end)
@@ -95,6 +96,8 @@ function HidatoScreen:buildLayout()
             { text = _("New game"),            callback = function() self:onNewGame() end },
             self:makeDailyButtonConfig(),
             { text = self:getSizeButtonText(), callback = function() self:openSizeMenu() end },
+            { text = T(_("Board: %1"), GRID_LABELS[self.board.grid]),
+              callback = function() self:openGridMenu() end },
             { text = self:getDiffButtonText(), callback = function() self:openDifficultyMenu() end },
             self:makeRulesButtonConfig(GAME_RULES_EN, GAME_RULES_FR),
         }
@@ -129,11 +132,11 @@ function HidatoScreen:buildLayout()
     -- The widget draws its own outer border, so the frame only pads.
     local frame_pad = Size.padding.large
     local budget_w, budget_h = self:getBoardBudget(title_bar, controls)
-    self.board_widget = HidatoBoardWidget:new{
-        max_size       = math.min(budget_w, budget_h) - 2 * frame_pad,
-        board          = self.board,
+    self.board_widget = HidatoBoardWidget.forBoard(self.board, {
+        max_w          = budget_w - 2 * frame_pad,
+        max_h          = budget_h - 2 * frame_pad,
         onCellSelected = function(r, c) self:onCellSelected(r, c) end,
-    }
+    })
     if self.selected then
         self.board_widget:setSelected(self.selected.r, self.selected.c)
     end
@@ -247,7 +250,9 @@ end
 function HidatoScreen:onNewGame()
     local diff = self.plugin:getSetting("difficulty", "easy")
     local n    = self.plugin:getSetting("grid_n", 5)
-    self.board = HidatoBoard:new{ n = n, empty = true }
+    -- In the Daily Challenge, the day's grid (the same for everyone).
+    local grid = self:dailyPick({ "square", "hex" }) or self.plugin:getSetting("grid", "square")
+    self.board = HidatoBoard:new{ n = n, grid = grid, empty = true }
     GenProgress.run(function(on_progress) self.board:generate(diff, on_progress) end)
     self.selected      = nil
     self.pending_digit = nil
@@ -295,6 +300,23 @@ function HidatoScreen:openSizeMenu()
     }
 end
 
+function HidatoScreen:openGridMenu()
+    local items = {}
+    for _, id in ipairs(HidatoBoard.GRIDS) do
+        items[#items + 1] = { id = id, text = GRID_LABELS[id] }
+    end
+    MenuHelper.openPickerMenu{
+        title      = _("Board"),
+        items      = items,
+        current_id = self.board.grid,
+        parent     = self,
+        on_select  = function(id)
+            self.plugin:saveSetting("grid", id)
+            self:onNewGame()
+        end,
+    }
+end
+
 function HidatoScreen:openDifficultyMenu()
     MenuHelper.openDifficultyMenu{
         current   = self.plugin:getSetting("difficulty", "easy"),
@@ -324,7 +346,9 @@ function HidatoScreen:updateStatus(msg)
         local n         = self.board.n
         local diff      = self.plugin:getSetting("difficulty", "easy")
         local label     = MenuHelper.DIFFICULTY_LABELS[diff] or diff
-        status = self:joinStatus(T("%1×%2", n, n), label, T(_("Empty: %1"), remaining))
+        status = self:joinStatus(T("%1×%2", n, n),
+            self.board.grid == "hex" and GRID_LABELS.hex or nil,
+            label, T(_("Empty: %1"), remaining))
     end
     ScreenBase.updateStatus(self, status)
     -- Every move, hint, undo and reveal ends with a status update, so this

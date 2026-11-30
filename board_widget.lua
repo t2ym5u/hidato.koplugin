@@ -3,6 +3,10 @@ local Geom       = require("ui/geometry")
 local RenderText = require("ui/rendertext")
 local Size       = require("ui/size")
 
+local Device         = require("device")
+local Font           = require("ui/font")
+local HexGrid        = require("hex_grid")
+local HexWidgetBase  = require("hex_widget_base")
 local gwb            = require("grid_widget_base")
 local GridWidgetBase = gwb.GridWidgetBase
 local drawLine       = gwb.drawLine
@@ -121,6 +125,100 @@ end
 
 function HidatoBoardWidget:setSelected(r, c)
     self.selected = r and c and { r = r, c = c } or nil
+end
+
+-- ---------------------------------------------------------------------------
+-- HidatoHexWidget — the same grid on hexagons. Given numbers on grey, a
+-- wrong entry darker, the selected cell darker still; a thick outline round
+-- the board.
+-- ---------------------------------------------------------------------------
+
+local HidatoHexWidget = HexWidgetBase:extend{
+    board = nil,
+}
+
+function HidatoHexWidget:init()
+    local n = self.board.n
+    self.rows, self.cols = n, n
+    HexWidgetBase.init(self)
+    -- Largest face whose widest number (n*n) fits across a hexagon.
+    local L = self.layout
+    local sample = tostring(n * n)
+    local max_w, max_h = L.hw * 1.35, L.s * 0.9
+    local lo, hi, best = 6, math.max(6, math.floor(L.s)), 6
+    while lo <= hi do
+        local mid = math.floor((lo + hi) / 2)
+        local m = RenderText:sizeUtf8Text(0, Device.screen:getWidth(), Font:getFace("cfont", mid), sample, true, false)
+        if m.x <= max_w and (m.y_top + m.y_bottom) <= max_h then best, lo = mid, mid + 1 else hi = mid - 1 end
+    end
+    self.number_face = Font:getFace("cfont", best)
+end
+
+function HidatoHexWidget:onCellTap(r, c)
+    if self.onCellSelected then self.onCellSelected(r, c) end
+end
+
+function HidatoHexWidget:setSelected(r, c)
+    self.selected = r and c and { r = r, c = c } or nil
+end
+
+function HidatoHexWidget:paintTo(bb, x, y)
+    if not self.board then return end
+    self:beginPaint(bb, x, y, C_BG)
+    local board, L = self.board, self.layout
+    local n = board.n
+    local lw = math.max(1, Size.line.thin or 1)
+    local thick = math.max(Size.line.thick or 2, math.floor(L.s * 0.1))
+    for r = 1, n do
+        for c = 1, n do
+            local cx, cy = self:cellCenter(r, c)
+            local fill = C_BG
+            if self.selected and self.selected.r == r and self.selected.c == c then
+                fill = C_SEL
+            elseif board.wrong_marks[r][c] then
+                fill = C_WRONG
+            elseif board:isGiven(r, c) then
+                fill = C_GIVEN_BG
+            end
+            HexGrid.paintCell(bb, x + cx, y + cy, L.s, fill, C_LINE, lw)
+        end
+    end
+    -- Board outline: every side that has no neighbour.
+    local topo = board.topo
+    for r = 1, n do
+        for c = 1, n do
+            local cx, cy = self:cellCenter(r, c)
+            for d = 1, 6 do
+                if not topo:step(r, c, d) then
+                    HexGrid.paintEdge(bb, x + cx, y + cy, L.s, d, thick, C_LINE)
+                end
+            end
+        end
+    end
+    for r = 1, n do
+        for c = 1, n do
+            local v = board:getDisplayValue(r, c)
+            if v ~= 0 then
+                local cx, cy = self:cellCenter(r, c)
+                local text = tostring(v)
+                local color = board:isGiven(r, c) and C_GIVEN_FG or C_USER_FG
+                local m = RenderText:sizeUtf8Text(0, L.hw * 2, self.number_face, text, true, false)
+                RenderText:renderUtf8Text(bb, math.floor(x + cx - m.x / 2),
+                    math.floor(y + cy + (m.y_top - m.y_bottom) / 2), self.number_face, text, true, false, color)
+            end
+        end
+    end
+end
+
+-- The widget a board needs: squares or hexagons.
+function HidatoBoardWidget.forBoard(board, opts)
+    opts.board = board
+    if board.grid == "hex" then
+        opts.max_width, opts.max_height = opts.max_w, opts.max_h
+        return HidatoHexWidget:new(opts)
+    end
+    opts.max_size = math.min(opts.max_w, opts.max_h)
+    return HidatoBoardWidget:new(opts)
 end
 
 return HidatoBoardWidget

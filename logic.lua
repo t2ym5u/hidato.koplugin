@@ -1,6 +1,7 @@
 -- Human-style, no-trial solver for number-path puzzles (Hidato and, with
 -- `orthogonal = true`, Numbrix): every number 1..n*n goes on one cell, and
--- consecutive numbers sit on neighbouring cells. Used by the generator to
+-- consecutive numbers sit on neighbouring cells. `orthogonal = "hex"` is
+-- Hidato on hexagons (six neighbours, game-common grid_topology's layout). Used by the generator to
 -- grade a dig: a clue may only be removed if this solver can still finish
 -- the grid, so a player never has to guess.
 --
@@ -29,8 +30,21 @@ local SEGMENT_MAX = 3
 
 local geometry_cache = {}
 
+-- 0-based rows and columns; odd 0-based rows (even 1-based ones) are
+-- shifted half a cell right. To cube coordinates, then the usual distance.
+local function hexDistance(r1, c1, r2, c2)
+    local x1 = c1 - (r1 - r1 % 2) / 2
+    local x2 = c2 - (r2 - r2 % 2) / 2
+    local dx, dz = x1 - x2, r1 - r2
+    local a, b, c = dx < 0 and -dx or dx, dz < 0 and -dz or dz, dx + dz
+    if c < 0 then c = -c end
+    return math.max(a, b, c)
+end
+
 local function geometry(n, orthogonal)
-    local key = n * 2 + (orthogonal and 1 or 0)
+    local hex = orthogonal == "hex"
+    if hex then orthogonal = false end
+    local key = n * 4 + (orthogonal and 1 or 0) + (hex and 2 or 0)
     local g = geometry_cache[key]
     if g then return g end
     local total = n * n
@@ -44,7 +58,8 @@ local function geometry(n, orthogonal)
             if dr < 0 then dr = -dr end
             if dc < 0 then dc = -dc end
             local d
-            if orthogonal then d = dr + dc else d = dr > dc and dr or dc end
+            if hex then d = hexDistance(r1, c1, r2, c2)
+            elseif orthogonal then d = dr + dc else d = dr > dc and dr or dc end
             di[j] = d
             ai[j] = d == 1
             if d == 1 then ni[#ni + 1] = j end
@@ -61,6 +76,9 @@ end
 local function solve(grid, n, level, orthogonal)
     local total = n * n
     local geo = geometry(n, orthogonal)
+    -- Rook steps alternate colours (Numbrix): distance and steps left must
+    -- have the same parity. Not so for king or hex steps.
+    local parity = orthogonal == true
     local dist, adj, nbrs = geo.dist, geo.adj, geo.nbrs
 
     local val, pos = {}, {}
@@ -105,11 +123,11 @@ local function solve(grid, n, level, orthogonal)
                         local ok = true
                         if dl then
                             local d, s = dl[i], k - l
-                            if d > s or (orthogonal and (s - d) % 2 == 1) then ok = false end
+                            if d > s or (parity and (s - d) % 2 == 1) then ok = false end
                         end
                         if ok and dh then
                             local d, s = dh[i], h - k
-                            if d > s or (orthogonal and (s - d) % 2 == 1) then ok = false end
+                            if d > s or (parity and (s - d) % 2 == 1) then ok = false end
                         end
                         if ok then set[i] = true; cnt = cnt + 1 end
                     end
@@ -316,4 +334,5 @@ end
 return {
     solve       = solve,
     SEGMENT_MAX = SEGMENT_MAX,
+    _hexDistance = hexDistance,   -- for the specs (0-based coordinates)
 }

@@ -1,5 +1,6 @@
 local grid_utils = require("grid_utils")
 local Hint      = require("hint")
+local Topology  = require("grid_topology")
 
 local emptyGrid     = grid_utils.emptyGrid
 local emptyBoolGrid = grid_utils.emptyBoolGrid
@@ -27,6 +28,50 @@ local DIRS = {
     {  1, -1 }, {  1, 0 }, {  1, 1 },
 }
 
+-- Grids: "square" (king moves, the classic game) or "hex" (six neighbours,
+-- game-common grid_topology's offset rows). Geo(grid, n) gives, per cell,
+-- the list of neighbours { r, c } -- for squares in DIRS order, so the
+-- classic generator draws exactly what it always did -- and the step
+-- distance between two cells.
+local GRIDS = { "square", "hex" }
+local geo_cache = {}
+local function Geo(grid, n)
+    local key = (grid or "square") .. n
+    if geo_cache[key] then return geo_cache[key] end
+    local nbrs = {}
+    local topo = grid == "hex" and Topology.new{ kind = "hex", rows = n, cols = n } or nil
+    for r = 1, n do
+        nbrs[r] = {}
+        for c = 1, n do
+            local l = {}
+            if topo then
+                for _, p in ipairs(topo:neighbours(r, c)) do l[#l + 1] = { p.r, p.c } end
+            else
+                for _, d in ipairs(DIRS) do
+                    local nr, nc = r + d[1], c + d[2]
+                    if nr >= 1 and nr <= n and nc >= 1 and nc <= n then l[#l + 1] = { nr, nc } end
+                end
+            end
+            nbrs[r][c] = l
+        end
+    end
+    local dist
+    if topo then
+        dist = Topology.hexDistance
+    else
+        dist = function(r1, c1, r2, c2)
+            local dr, dc = r1 - r2, c1 - c2
+            if dr < 0 then dr = -dr end
+            if dc < 0 then dc = -dc end
+            return dr > dc and dr or dc
+        end
+    end
+    local g = { grid = grid or "square", nbrs = nbrs, dist = dist,
+                logic_mode = topo and "hex" or nil }
+    geo_cache[key] = g
+    return g
+end
+
 -- Since 1.6.0 the generator grades with logic.lua instead (a grid it fills
 -- by forced steps has exactly one solution); this exhaustive counter stays
 -- as the specs' independent uniqueness check.
@@ -39,8 +84,10 @@ local DIRS = {
 -- sudokukiller.koplugin/board.lua's countCageSolutions.
 local NODE_BUDGET_UNIQUENESS = 200000
 
-local function countCompletions(puzzle, given, n, limit, node_budget)
+local function countCompletions(puzzle, given, n, limit, node_budget, grid)
     local total = n * n
+    local geo = Geo(grid, n)
+    local nbrs = geo.nbrs
     -- Where each given number sits, and for every k the smallest given
     -- number >= k: number k on (r, c) can only lead to a solution when the
     -- next given number g can still be reached in g - k king moves, i.e.
@@ -75,12 +122,7 @@ local function countCompletions(puzzle, given, n, limit, node_budget)
     -- that gap x can never be filled, and the free cells that only fit the
     -- current gap must fit in its remaining slots. (Only when both 1 and
     -- n*n are given, which generate() always keeps.)
-    local function dist(r1, c1, r2, c2)
-        local dr, dc = r1 - r2, c1 - c2
-        if dr < 0 then dr = -dr end
-        if dc < 0 then dc = -dc end
-        return dr > dc and dr or dc
-    end
+    local dist = geo.dist
     local gap_of, gap_end, gap_cells, check_from = {}, {}, nil, nil
     if given_r[1] and given_r[total] then
         local seq = {}
@@ -163,15 +205,13 @@ local function countCompletions(puzzle, given, n, limit, node_budget)
         local qr, qc = path_r[k - 1], path_c[k - 1]
         if not qr then return false end
         local hr, hc = path_r[k], path_c[k]
-        for _, d in ipairs(DIRS) do
-            local xr, xc = qr + d[1], qc + d[2]
-            if xr >= 1 and xr <= n and xc >= 1 and xc <= n
-                    and not occupied[xr][xc] and not given[xr][xc] then
+        for _, x in ipairs(nbrs[qr][qc]) do
+            local xr, xc = x[1], x[2]
+            if not occupied[xr][xc] and not given[xr][xc] then
                 local exits = 0
-                for _, e in ipairs(DIRS) do
-                    local yr, yc = xr + e[1], xc + e[2]
-                    if yr >= 1 and yr <= n and yc >= 1 and yc <= n
-                            and (not occupied[yr][yc] or (yr == hr and yc == hc)) then
+                for _, y in ipairs(nbrs[xr][xc]) do
+                    local yr, yc = y[1], y[2]
+                    if not occupied[yr][yc] or (yr == hr and yc == hc) then
                         exits = exits + 1
                         if exits >= min_exits then break end
                     end
@@ -185,10 +225,7 @@ local function countCompletions(puzzle, given, n, limit, node_budget)
     local function reachable(r, c, num)
         local g = next_given[num + 1]
         if not g then return true end
-        local dr, dc = r - given_r[g], c - given_c[g]
-        if dr < 0 then dr = -dr end
-        if dc < 0 then dc = -dc end
-        return (dr > dc and dr or dc) <= g - num
+        return dist(r, c, given_r[g], given_c[g]) <= g - num
     end
 
     -- Many orderings of the same cells reach the same position: memoise
@@ -224,7 +261,7 @@ local function countCompletions(puzzle, given, n, limit, node_budget)
             local gc = given_c[num]
             -- A given cell is never taken by another number (free numbers
             -- skip given cells), so only adjacency to num - 1 matters.
-            if num == 1 or (math.abs(gr - pr) <= 1 and math.abs(gc - pc) <= 1) then
+            if num == 1 or dist(gr, gc, pr, pc) == 1 then
                 occupied[gr][gc] = true
                 path_r[num], path_c[num] = gr, gc
                 mask = mask + bit_of[gr][gc]
@@ -235,15 +272,15 @@ local function countCompletions(puzzle, given, n, limit, node_budget)
                 occupied[gr][gc] = nil
             end
         elseif not (gap_cells and gapsBlocked(num, pr, pc)) then
-            for t = 1, (num == 1 and n * n or #DIRS) do
+            local around = num > 1 and nbrs[pr][pc] or nil
+            for t = 1, (num == 1 and n * n or #around) do
                 local nr, nc
                 if num == 1 then
                     nr, nc = math.floor((t - 1) / n) + 1, (t - 1) % n + 1
                 else
-                    nr, nc = pr + DIRS[t][1], pc + DIRS[t][2]
+                    nr, nc = around[t][1], around[t][2]
                 end
-                if nr >= 1 and nr <= n and nc >= 1 and nc <= n
-                        and not occupied[nr][nc] and not given[nr][nc]
+                if not occupied[nr][nc] and not given[nr][nc]
                         and reachable(nr, nc, num) then
                     occupied[nr][nc] = true
                     path_r[num], path_c[num] = nr, nc
@@ -277,8 +314,9 @@ end
 -- bounded while still trying the next random start on budget exhaustion.
 local NODE_BUDGET_PER_START = 20000
 
-local function generatePath(n)
+local function generatePath(n, grid)
     local total   = n * n
+    local nbrs    = Geo(grid, n).nbrs
     local visited = emptyBoolGrid(n)
     local path    = {}   -- path[k] = {r, c}  (1-indexed, k=1..total)
     local pos     = emptyGrid(n)  -- pos[r][c] = value placed there (or 0)
@@ -302,15 +340,14 @@ local function generatePath(n)
         -- Collect unvisited neighbours and sort by Warnsdorff heuristic
         -- (fewest onward moves first) to speed up backtracking
         local moves = {}
-        for _, d in ipairs(DIRS) do
-            local nr, nc = r + d[1], c + d[2]
-            if nr >= 1 and nr <= n and nc >= 1 and nc <= n and not visited[nr][nc] then
+        for _, p in ipairs(nbrs[r][c]) do
+            local nr, nc = p[1], p[2]
+            if not visited[nr][nc] then
                 -- Count that neighbour's own free neighbours
                 local fwd = 0
-                for _, d2 in ipairs(DIRS) do
-                    local nr2, nc2 = nr + d2[1], nc + d2[2]
-                    if nr2 >= 1 and nr2 <= n and nc2 >= 1 and nc2 <= n
-                            and not visited[nr2][nc2] and not (nr2 == r and nc2 == c) then
+                for _, p2 in ipairs(nbrs[nr][nc]) do
+                    local nr2, nc2 = p2[1], p2[2]
+                    if not visited[nr2][nc2] and not (nr2 == r and nc2 == c) then
                         fwd = fwd + 1
                     end
                 end
@@ -359,6 +396,9 @@ local function generatePath(n)
     -- NOT a valid king-move path (the jump from column n back to column 1
     -- between rows isn't adjacent); snake order keeps every step to an
     -- orthogonal king move, so it's always a genuinely valid Hamiltonian path.
+    -- On hexagons too: the end of an odd row touches the end of the shifted
+    -- row below (SE), and the start of a shifted row the start of the next
+    -- (SW).
     pos  = emptyGrid(n)
     path = {}
     local v = 0
@@ -391,6 +431,7 @@ function HidatoBoard:new(opts)
     opts = opts or {}
     local obj = setmetatable({
         n           = opts.n or DEFAULT_N,
+        grid        = opts.grid == "hex" and "hex" or "square",
         difficulty  = opts.difficulty or DEFAULT_DIFFICULTY,
         solution    = nil,
         puzzle      = nil,
@@ -400,6 +441,7 @@ function HidatoBoard:new(opts)
         sel_r       = nil,
         sel_c       = nil,
     }, self)
+    obj.topo = Topology.new{ kind = obj.grid, rows = obj.n, cols = obj.n }
     -- opts.empty: the caller loads a save or generates right after (with
     -- the progress bar), so skip the throwaway puzzle.
     if not opts.empty then obj:generate(obj.difficulty) end
@@ -417,9 +459,9 @@ end
 -- removals is one too. newDig() draws the path and the order; the dig
 -- table then holds the puzzle as dug so far and its removals (numbers, in
 -- order).
-local function newDig(n)
+local function newDig(n, grid)
     local total = n * n
-    local sol, path = generatePath(n)
+    local sol, path = generatePath(n, grid)
     local puzzle = emptyGrid(n)
     for k = 1, total do
         puzzle[path[k][1]][path[k][2]] = k
@@ -430,7 +472,8 @@ local function newDig(n)
         local j = math.random(i)
         order[i], order[j] = order[j], order[i]
     end
-    return { n = n, sol = sol, path = path, puzzle = puzzle, order = order, removals = {} }
+    return { n = n, sol = sol, path = path, puzzle = puzzle, order = order, removals = {},
+             mode = Geo(grid, n).logic_mode }
 end
 
 -- One pass over the clues still shown. Stops once `stop_after` clues are
@@ -444,7 +487,7 @@ local function digPass(dig, tier, stop_after, on_progress)
         local r, c = path[k][1], path[k][2]
         if puzzle[r][c] ~= 0 then
             puzzle[r][c] = 0
-            if Logic.solve(puzzle, dig.n, tier) then
+            if Logic.solve(puzzle, dig.n, tier, dig.mode) then
                 removals[#removals + 1] = k
                 removed = removed + 1
             else
@@ -494,7 +537,7 @@ function HidatoBoard:generate(difficulty, on_progress)
 
     local dig, keep
     if diff == "easy" then
-        dig = newDig(n)
+        dig = newDig(n, self.grid)
         digPass(dig, 1, (total - 2) - math.floor((total - 2) * EASY_GIVEN_RATIO), on_progress)
         keep = #dig.removals
     else
@@ -505,15 +548,15 @@ function HidatoBoard:generate(difficulty, on_progress)
             local function progress(f)
                 if on_progress then on_progress(from + span * f * 0.5) end
             end
-            dig = newDig(n)
+            dig = newDig(n, self.grid)
             digPass(dig, 2, total, progress)
             local m = #dig.removals
             -- First prefix length that tier 1 cannot solve (m + 1: none).
             local lo, hi = 0, m + 1
-            if Logic.solve(dig.puzzle, n, 1) then lo = m + 1 end
+            if Logic.solve(dig.puzzle, n, 1, dig.mode) then lo = m + 1 end
             while hi - lo > 1 do
                 local mid = math.floor((lo + hi) / 2)
-                if Logic.solve(digPrefix(dig, mid), n, 1) then lo = mid else hi = mid end
+                if Logic.solve(digPrefix(dig, mid), n, 1, dig.mode) then lo = mid else hi = mid end
             end
             local first_l2 = lo + 1
             local ok = first_l2 <= m
@@ -660,6 +703,7 @@ function HidatoBoard:serialize()
     end
     return {
         n           = n,
+        grid        = self.grid,
         difficulty  = self.difficulty,
         solution    = copyGrid(self.solution, n),
         puzzle      = copyGrid(self.puzzle, n),
@@ -673,6 +717,9 @@ function HidatoBoard:load(data)
     if type(data) ~= "table" or not data.solution then return false end
     local n = data.n or DEFAULT_N
     self.n          = n
+    -- Saves from before the hexagonal grid have none: squares.
+    self.grid       = data.grid == "hex" and "hex" or "square"
+    self.topo       = Topology.new{ kind = self.grid, rows = n, cols = n }
     self.difficulty = data.difficulty or DEFAULT_DIFFICULTY
     self.solution   = copyGrid(data.solution, n)
     self.puzzle     = copyGrid(data.puzzle or {}, n)
@@ -704,6 +751,8 @@ function HidatoBoard:load(data)
 end
 
 HidatoBoard.DIRS = DIRS
+HidatoBoard.GRIDS = GRIDS
+HidatoBoard.Geo = Geo
 
 -- for the specs
 HidatoBoard._countCompletions = countCompletions
