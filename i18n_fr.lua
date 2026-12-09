@@ -8,4 +8,5 @@ return {
     ["Board: %1"] = { fr = "Plateau : %1", es = "Tablero: %1", de = "Brett: %1" },
     ["Square"]    = { fr = "Carré", es = "Cuadrado", de = "Quadrat" },
     ["Hexagons"]  = { fr = "Hexagones", es = "Hexágonos", de = "Sechsecke" },
+    ["Hexagons %1×%1"] = { fr = "Hexagones %1×%1", es = "Hexágonos %1×%1", de = "Sechsecke %1×%1" },
 }

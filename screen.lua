@@ -371,6 +371,16 @@ function HidatoScreen:getDiffButtonText()
     return T(_("Difficulty: %1"), label)
 end
 
+-- Records (game-common's puzzle_stats.lua): nil until the player solves the
+-- puzzle. No clock: counts only. A hint keeps it out of the records. The
+-- hexagon board is kept apart from the square one of the same size.
+function HidatoScreen:solveRecord()
+    local b = self.board
+    if not b:isSolved() then return nil end
+    -- A hexagon grid apart from the square one of the same size.
+    return { size = b.grid == "hex" and { "Hexagons %1×%1", b.n } or T("%1×%1", b.n), level = b.difficulty }
+end
+
 function HidatoScreen:isRoundOver()
     return self.board:isSolved()
 end
